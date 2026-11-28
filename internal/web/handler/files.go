@@ -100,7 +100,7 @@ func (h *Handler) PrinterFilesList(w http.ResponseWriter, r *http.Request) {
 		sourceValue = &parsedValue
 	}
 
-	mqtt, err := h.borrowMqttQueue()
+	mqtt, err := h.borrowMqttQueue(r.Context())
 	if err != nil {
 		h.writeError(w, http.StatusServiceUnavailable, "MQTT service unavailable")
 		return
@@ -164,7 +164,7 @@ func (h *Handler) PrinterFileThumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mqtt, err := h.borrowMqttQueue()
+	mqtt, err := h.borrowMqttQueue(r.Context())
 	if err != nil {
 		h.writeError(w, http.StatusServiceUnavailable, "MQTT service unavailable")
 		return
@@ -227,7 +227,7 @@ func (h *Handler) PrinterFilePrint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mqtt, err := h.borrowMqttQueue()
+	mqtt, err := h.borrowMqttQueue(r.Context())
 	if err != nil {
 		h.writeError(w, http.StatusServiceUnavailable, "MQTT service unavailable")
 		return
