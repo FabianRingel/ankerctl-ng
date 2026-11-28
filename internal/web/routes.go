@@ -185,6 +185,9 @@ func (s *Server) registerRoutes() {
 		r.Get("/api/debug/bed-leveling", h.BedLevelingLive)
 	}
 
+	// Short-lived tickets that authenticate the WebSocket handshakes below.
+	r.Get("/api/ws/ticket", s.WSTicket)
+
 	// WebSocket placeholders (Phase 11)
 	wsh := ws.New(s.services, s, s.logger)
 	r.Get("/ws/mqtt", wsh.MQTT)

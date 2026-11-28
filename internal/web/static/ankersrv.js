@@ -354,6 +354,8 @@ $(function () {
             this.ws = null;
             this.is_open = false;
             this.autoReconnect = reconnect !== false;
+            this.connecting = false;
+            this._gen = 0;
         }
 
         _open() {
@@ -392,8 +394,43 @@ $(function () {
                 this.message(event);
         }
 
+        /**
+         * Open the socket. Some browsers (Brave, OrcaSlicer's embedded device
+         * view) send neither the session cookie nor custom headers on WebSocket
+         * handshakes, so first fetch a short-lived ticket over normal HTTP, which
+         * is authenticated, and pass it as ?ticket=. Without a ticket (no API key
+         * configured, or the request failed) the socket is opened as before.
+         */
         connect() {
-            var ws = this.ws = new WebSocket(this.url);
+            const gen = ++this._gen;
+            this.connecting = true;
+            fetch("/api/ws/ticket", { cache: "no-store" })
+                .then((resp) => (resp.ok ? resp.json() : null))
+                .catch(() => null)
+                .then((data) => {
+                    // A later connect() or disconnect() supersedes this one.
+                    if (gen !== this._gen)
+                        return;
+                    this.connecting = false;
+                    this._openSocket(data && data.ticket);
+                });
+        }
+
+        /** Close the socket, or cancel a pending connect, without reconnecting. */
+        disconnect() {
+            this._gen++;
+            this.connecting = false;
+            const ws = this.ws;
+            this.ws = null;
+            if (ws)
+                ws.close();
+        }
+
+        _openSocket(ticket) {
+            let url = this.url;
+            if (ticket)
+                url += (url.includes("?") ? "&" : "?") + "ticket=" + encodeURIComponent(ticket);
+            var ws = this.ws = new WebSocket(url);
             if (this.binary)
                 ws.binaryType = "arraybuffer";
             // Guard every handler against events from a superseded socket:
@@ -1668,7 +1705,7 @@ $(function () {
             $(this).html('<i class="bi bi-camera-video-off"></i> Disable Video');
             sockets.ctrl.ws.send(JSON.stringify({ video_enabled: true }));
             sockets.video.autoReconnect = true;
-            if (!sockets.video.ws) {
+            if (!sockets.video.ws && !sockets.video.connecting) {
                 sockets.video.connect();
             }
         } else {
@@ -1676,10 +1713,7 @@ $(function () {
             $(this).html('<i class="bi bi-camera-video"></i> Enable Video');
             sockets.ctrl.ws.send(JSON.stringify({ video_enabled: false }));
             sockets.video.autoReconnect = false;
-            if (sockets.video.ws) {
-                sockets.video.ws.close();
-                sockets.video.ws = null;
-            }
+            sockets.video.disconnect();
             $("#video-resolution").text("Current: -");
         }
     });

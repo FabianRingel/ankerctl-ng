@@ -9,10 +9,20 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const sessionCookieName = "ankerctl_session"
+
+// wsTicketTTL bounds how long a WebSocket ticket can be used; the dashboard
+// fetches a fresh one before every (re)connect.
+const wsTicketTTL = 60 * time.Second
+
+// wsTicketPrefix separates ticket signatures from session cookie signatures,
+// so neither can be passed off as the other.
+const wsTicketPrefix = "ws-ticket:"
 
 type sessionPayload struct {
 	Authenticated bool `json:"authenticated"`
@@ -125,6 +135,38 @@ func (sm *SessionManager) decode(value string) (sessionPayload, error) {
 		return sessionPayload{}, errors.New("invalid payload JSON")
 	}
 	return payload, nil
+}
+
+// IssueWSTicket returns a short-lived signed ticket that authenticates a
+// WebSocket handshake (see Auth). Some browsers, including Brave and the
+// embedded browser in OrcaSlicer's device tab, do not send the session cookie
+// on WebSocket handshakes, and handshakes cannot carry custom headers. The
+// dashboard therefore fetches a ticket over authenticated HTTP and passes it
+// as ?ticket= in the WebSocket URL.
+func (sm *SessionManager) IssueWSTicket(now time.Time) string {
+	exp := strconv.FormatInt(now.Add(wsTicketTTL).Unix(), 10)
+	return exp + "." + base64.RawURLEncoding.EncodeToString(sm.sign(wsTicketPrefix+exp))
+}
+
+// ValidWSTicket reports whether ticket was issued by this session manager and
+// has not expired at now.
+func (sm *SessionManager) ValidWSTicket(ticket string, now time.Time) bool {
+	if sm == nil || len(sm.secretKey) == 0 {
+		return false
+	}
+	exp, sigEnc, ok := strings.Cut(ticket, ".")
+	if !ok {
+		return false
+	}
+	expUnix, err := strconv.ParseInt(exp, 10, 64)
+	if err != nil || now.Unix() > expUnix {
+		return false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(sigEnc)
+	if err != nil {
+		return false
+	}
+	return hmac.Equal(sig, sm.sign(wsTicketPrefix+exp))
 }
 
 func (sm *SessionManager) sign(bodyEnc string) []byte {
