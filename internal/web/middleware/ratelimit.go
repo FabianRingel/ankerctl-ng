@@ -80,8 +80,12 @@ func RateLimit(requestsPerWindow int, window time.Duration) func(http.Handler) h
 	}
 }
 
+// shouldSkipRateLimit exempts static assets, the health probe and the
+// WebSocket handshake path. The dashboard fetches a WebSocket ticket before
+// every (re)connect, so the ticket endpoint is part of that path; counting it
+// let reconnect loops exhaust the budget and block page loads with 429.
 func shouldSkipRateLimit(path string) bool {
-	return strings.HasPrefix(path, "/static/") || path == "/api/health" || isWebsocketPath(path)
+	return strings.HasPrefix(path, "/static/") || path == "/api/health" || path == "/api/ws/ticket" || isWebsocketPath(path)
 }
 
 func (rl *rateLimiter) cleanupLocked(now time.Time) {

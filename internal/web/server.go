@@ -239,7 +239,10 @@ func (s *Server) Start(ctx context.Context) error {
 	r.Use(mw.AccessLogger(s.logger))
 	r.Use(mw.SecurityHeaders)
 	r.Use(crossOrigin)
-	r.Use(mw.RateLimit(100, time.Minute))
+	// Per client IP. One open dashboard polls ~40 requests/min, and a browser
+	// tab plus OrcaSlicer's device view on the same machine share one budget;
+	// 100/min left no headroom for page loads.
+	r.Use(mw.RateLimit(600, time.Minute))
 	r.Use(mw.BodySizeLimit(s.maxUploadBytes))
 	r.Use(mw.RequirePrinter(s))
 	r.Use(mw.BlockUnsupportedDevice(s))

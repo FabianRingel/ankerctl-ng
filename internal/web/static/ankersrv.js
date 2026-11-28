@@ -356,9 +356,12 @@ $(function () {
             this.autoReconnect = reconnect !== false;
             this.connecting = false;
             this._gen = 0;
+            this._failures = 0;
         }
 
         _open() {
+            // Handshake accepted: reset the reconnect backoff.
+            this._failures = 0;
             $(this.badge).removeClass("text-bg-success text-bg-danger text-bg-secondary").addClass("text-bg-warning");
             if (this.open)
                 this.open(this.ws);
@@ -369,7 +372,12 @@ $(function () {
             console.log(`${this.name} close`);
             this.is_open = false;
             if (this.autoReconnect) {
-                setTimeout(() => this.connect(), this.reconnect);
+                // Back off exponentially (capped at 30 s) while connects keep
+                // failing, e.g. when not logged in, instead of hammering the
+                // server every second from every socket.
+                const delay = Math.min(this.reconnect * Math.pow(2, this._failures), 30000);
+                this._failures++;
+                setTimeout(() => this.connect(), delay);
             }
             if (this.close)
                 this.close(this.ws);
