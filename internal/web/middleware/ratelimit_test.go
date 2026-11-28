@@ -59,7 +59,8 @@ func TestRateLimit_WebsocketPathsAreExcluded(t *testing.T) {
 
 	// WebSocket paths must never be rate-limited: rapid reconnects during
 	// PPPP restart cycles would otherwise cause 429s and keep badges yellow.
-	paths := []string{"/ws/mqtt", "/ws/ctrl", "/ws/pppp-state", "/ws/upload", "/ws/mqtt", "/ws/ctrl"}
+	// The ticket fetched before every connect is part of the same path.
+	paths := []string{"/ws/mqtt", "/ws/ctrl", "/api/ws/ticket", "/ws/pppp-state", "/ws/upload", "/api/ws/ticket", "/ws/mqtt", "/ws/ctrl"}
 	for _, path := range paths {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		r.RemoteAddr = "127.0.0.1:12345"
