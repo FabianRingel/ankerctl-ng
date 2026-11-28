@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 var protectedGETPaths = map[string]bool{
@@ -38,6 +39,8 @@ var protectedGETPaths = map[string]bool{
 	"/api/history":                            true,
 	"/api/timelapses":                         true,
 	"/api/timelapse-snapshots":                true,
+	// Issues WebSocket tickets; must never be reachable without auth.
+	"/api/ws/ticket": true,
 	// WebSocket endpoints that stream sensitive printer data must require auth.
 	"/ws/video":      true,
 	"/ws/mqtt":       true,
@@ -98,6 +101,18 @@ func Auth(state AuthState) func(http.Handler) http.Handler {
 					}
 					http.Redirect(w, r, stripAPIKeyParam(r.URL), http.StatusFound)
 					return
+				}
+			}
+
+			// WebSocket handshakes may authenticate with a short-lived ticket
+			// fetched from /api/ws/ticket, because some browsers send neither
+			// the session cookie nor custom headers on the handshake.
+			if isWebSocketUpgrade(r) {
+				if ticket := r.URL.Query().Get("ticket"); ticket != "" {
+					if sm := state.SessionManager(); sm != nil && sm.ValidWSTicket(ticket, time.Now()) {
+						next.ServeHTTP(w, r)
+						return
+					}
 				}
 			}
 
