@@ -102,6 +102,17 @@ func Auth(state AuthState) func(http.Handler) http.Handler {
 			}
 
 			if secureEquals(r.Header.Get("X-Api-Key"), apiKey) {
+				// OrcaSlicer's device tab shows this UI in an embedded browser
+				// and injects X-Api-Key into fetch(), but WebSocket handshakes
+				// cannot carry custom headers. Give such same-origin browser
+				// requests a session cookie so the dashboard's WebSockets
+				// authenticate as well. The header already grants full access,
+				// so the cookie widens nothing.
+				if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
+					if sm := state.SessionManager(); sm != nil && !sm.IsAuthenticated(r) {
+						sm.SetAuthenticated(w, r, true)
+					}
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
