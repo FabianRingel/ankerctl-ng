@@ -242,7 +242,7 @@ func OpenBroadcast() (*Client, error) {
 		return nil, fmt.Errorf("pppp: set SO_BROADCAST: %w", setSockOptErr)
 	}
 
-	addr := &net.UDPAddr{IP: net.IPv4(192, 168, 69, 33), Port: PPPPLANPort}
+	addr := &net.UDPAddr{IP: net.IPv4bcast, Port: PPPPLANPort}
 	c := NewClient(conn, protocol.Duid{}, addr)
 	c.state = StateConnected
 	return c, nil
@@ -473,6 +473,13 @@ func (c *Client) Run(ctx context.Context) error {
 			for i := 0; i < 256; i++ {
 				msg, addr, err := c.Recv(1 * time.Millisecond)
 				if err == nil {
+					// Printers never send LanSearch; one arriving here is our
+					// own broadcast, which the kernel loops back because this
+					// socket listens on the port it broadcasts to. Adopting its
+					// source would point every later packet at this host.
+					if _, isLanSearch := msg.(protocol.LanSearch); isLanSearch {
+						continue
+					}
 					c.setRemoteAddr(addr)
 					c.process(msg)
 					continue
@@ -677,14 +684,39 @@ func (c *Client) Channel(index int) (*protocol.Channel, error) {
 	return c.chans[index], nil
 }
 
-// DiscoverLANIP sends LAN_SEARCH and returns source IP for matching DUID.
+// DiscoverLANIP sends LAN_SEARCH to every local subnet and returns the source
+// IP of the first PunchPkt with a matching DUID.
 func DiscoverLANIP(ctx context.Context, expectedDUID string) (net.IP, error) {
 	c, err := OpenBroadcast()
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	return discoverLANIPWithConn(ctx, c, expectedDUID)
+	return discoverLANIPWithConn(ctx, c, expectedDUID, discoveryTargets(LocalBroadcastAddrs()))
+}
+
+// sendLanSearchTo sends one LanSearch to each target, or to the client's
+// default destination when targets is empty. A single unreachable subnet must
+// not abort discovery, so it fails only when no send succeeds.
+func (c *Client) sendLanSearchTo(targets []*net.UDPAddr) error {
+	if len(targets) == 0 {
+		return c.SendPacket(protocol.LanSearch{}, nil)
+	}
+	var firstErr error
+	sent := 0
+	for _, target := range targets {
+		if err := c.SendPacket(protocol.LanSearch{}, target); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		sent++
+	}
+	if sent == 0 {
+		return firstErr
+	}
+	return nil
 }
 
 // LANDiscoveryResult holds a single LAN search result.
@@ -693,9 +725,10 @@ type LANDiscoveryResult struct {
 	IP   net.IP
 }
 
-// DiscoverLANAll sends a LAN_SEARCH broadcast and collects all responding
-// printers until the context deadline or cancellation. Returns all unique
-// DUID+IP pairs found. This mirrors Python's cli.pppp.lan_search().
+// DiscoverLANAll sends LAN_SEARCH to every local subnet's broadcast address
+// and 255.255.255.255, and collects all responding printers until the context
+// deadline or cancellation. Returns all unique DUID+IP pairs found. This
+// mirrors Python's cli.pppp.lan_search(), extended to multi-homed hosts.
 func DiscoverLANAll(ctx context.Context) ([]LANDiscoveryResult, error) {
 	c, err := OpenBroadcast()
 	if err != nil {
@@ -703,7 +736,7 @@ func DiscoverLANAll(ctx context.Context) ([]LANDiscoveryResult, error) {
 	}
 	defer func() { _ = c.Close() }()
 
-	if err := c.SendPacket(protocol.LanSearch{}, nil); err != nil {
+	if err := c.sendLanSearchTo(discoveryTargets(LocalBroadcastAddrs())); err != nil {
 		return nil, err
 	}
 
@@ -739,8 +772,8 @@ func DiscoverLANAll(ctx context.Context) ([]LANDiscoveryResult, error) {
 	return results, nil
 }
 
-func discoverLANIPWithConn(ctx context.Context, c *Client, expectedDUID string) (net.IP, error) {
-	if err := c.SendPacket(protocol.LanSearch{}, nil); err != nil {
+func discoverLANIPWithConn(ctx context.Context, c *Client, expectedDUID string, targets []*net.UDPAddr) (net.IP, error) {
+	if err := c.sendLanSearchTo(targets); err != nil {
 		return nil, err
 	}
 	for {

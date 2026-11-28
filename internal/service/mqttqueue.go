@@ -328,6 +328,34 @@ func (q *MqttQueue) maybeQueryStatus(ctx context.Context) error {
 	return nil
 }
 
+// mqttConnectPollInterval is how often WaitConnected checks for a client.
+const mqttConnectPollInterval = 50 * time.Millisecond
+
+// WaitConnected blocks until the MQTT client is connected or ctx ends.
+//
+// Borrow starts the worker asynchronously and the broker connection (TLS to
+// the Anker cloud) is only established in WorkerStart. A caller that borrows
+// the queue for a one-off request, with nothing else keeping it running, must
+// wait here before talking to the printer; otherwise it sees "not connected"
+// and its Return stops the worker before it ever connects.
+func (q *MqttQueue) WaitConnected(ctx context.Context) error {
+	ticker := time.NewTicker(mqttConnectPollInterval)
+	defer ticker.Stop()
+	for {
+		q.mu.Lock()
+		connected := q.client != nil
+		q.mu.Unlock()
+		if connected {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("mqttqueue: mqtt client not connected: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 func (q *MqttQueue) currentClientFetch() []mqttclient.DecodedMessage {
 	q.mu.Lock()
 	c := q.client

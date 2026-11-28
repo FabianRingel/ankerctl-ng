@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/django1982/ankerctl/internal/service"
 )
@@ -74,7 +76,7 @@ func (h *Handler) ZOffsetSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mqtt, err := h.borrowMqttQueue()
+	mqtt, err := h.borrowMqttQueue(r.Context())
 	if err != nil {
 		h.writeError(w, http.StatusServiceUnavailable, "MQTT service unavailable")
 		return
@@ -115,7 +117,7 @@ func (h *Handler) ZOffsetNudge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mqtt, err := h.borrowMqttQueue()
+	mqtt, err := h.borrowMqttQueue(r.Context())
 	if err != nil {
 		h.writeError(w, http.StatusServiceUnavailable, "MQTT service unavailable")
 		return
@@ -162,13 +164,26 @@ func (h *Handler) ZOffsetRefresh(w http.ResponseWriter, r *http.Request) {
 
 // borrowMqttQueue borrows the mqttqueue service via the ServiceManager.
 // The caller must defer h.svc.Return("mqttqueue").
-func (h *Handler) borrowMqttQueue() (*service.MqttQueue, error) {
+// mqttConnectWait bounds how long a request waits for an MQTT queue it just
+// started to reach the broker.
+const mqttConnectWait = 10 * time.Second
+
+// borrowMqttQueue borrows the MQTT queue and waits until it is connected, so
+// one-off requests also work when nothing else (dashboard, notifications)
+// keeps MQTT running. The caller must Return("mqttqueue") on success.
+func (h *Handler) borrowMqttQueue(ctx context.Context) (*service.MqttQueue, error) {
 	svc, err := h.svc.Borrow("mqttqueue")
 	if err != nil {
 		return nil, err
 	}
 	mqtt, ok := svc.(*service.MqttQueue)
 	if !ok {
+		h.svc.Return("mqttqueue")
+		return nil, fmt.Errorf("mqttqueue: unexpected service type %T", svc)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, mqttConnectWait)
+	defer cancel()
+	if err := mqtt.WaitConnected(waitCtx); err != nil {
 		h.svc.Return("mqttqueue")
 		return nil, err
 	}

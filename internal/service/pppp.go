@@ -144,15 +144,36 @@ func defaultPPPPClientFactory(cfgMgr *config.Manager, printerIndex int, database
 }
 
 func openHandshakePPPPClient(duid protocol.Duid, knownIP string) (*ppppclient.Client, error) {
-	if targets := handshakeAddressesForKnownIP(knownIP); len(targets) > 0 {
-		targetStrings := make([]string, 0, len(targets))
-		for _, target := range targets {
-			targetStrings = append(targetStrings, target.String())
-		}
-		slog.Info("ppppservice: using known printer IP handshake targets", "targets", strings.Join(targetStrings, ","))
-		return ppppclient.OpenBroadcastLANToMany(duid, targets)
+	known := handshakeAddressesForKnownIP(knownIP)
+	targets := withLocalBroadcasts(known, ppppclient.LocalBroadcastAddrs())
+	targetStrings := make([]string, 0, len(targets))
+	for _, target := range targets {
+		targetStrings = append(targetStrings, target.String())
 	}
-	return ppppclient.OpenBroadcastLAN(duid)
+	if len(known) > 0 {
+		slog.Info("ppppservice: using known printer IP handshake targets", "targets", strings.Join(targetStrings, ","))
+	} else {
+		slog.Info("ppppservice: no known printer IP, searching local subnets", "targets", strings.Join(targetStrings, ","))
+	}
+	return ppppclient.OpenBroadcastLANToMany(duid, targets)
+}
+
+// withLocalBroadcasts adds the host's per-subnet broadcast addresses to the
+// handshake targets and keeps 255.255.255.255 last. On a multi-homed host the
+// global broadcast only leaves through the default-route interface, so a
+// printer on another attached network, or one that got a new DHCP address,
+// is only found through its subnet's broadcast. Once it answers, the run loop
+// persists the new address (persistPrinterIP).
+func withLocalBroadcasts(targets, local []net.IP) []net.IP {
+	out := make([]net.IP, 0, len(targets)+len(local)+1)
+	for _, target := range targets {
+		if !target.Equal(net.IPv4bcast) {
+			out = append(out, target)
+		}
+	}
+	out = append(out, local...)
+	out = append(out, net.IPv4bcast)
+	return uniqueIPv4s(out)
 }
 
 func handshakeAddressForKnownIP(knownIP string) (net.IP, bool) {
