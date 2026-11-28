@@ -93,7 +93,7 @@ func TestDiscoverLANIPWithConn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	ip, err := discoverLANIPWithConn(ctx, cli, expected.String())
+	ip, err := discoverLANIPWithConn(ctx, cli, expected.String(), nil)
 	if err != nil {
 		t.Fatalf("discover failed: %v", err)
 	}
@@ -520,7 +520,7 @@ func TestDiscoverLANIPTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 
-	_, err := discoverLANIPWithConn(ctx, cli, "")
+	_, err := discoverLANIPWithConn(ctx, cli, "", nil)
 	if err == nil {
 		t.Fatalf("expected context timeout")
 	}
