@@ -316,7 +316,7 @@ func TestOpenBroadcastTargetsLANBroadcast(t *testing.T) {
 		}
 		t.Fatalf("OpenBroadcast: %v", err)
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 
 	want := (&net.UDPAddr{IP: net.IPv4bcast, Port: PPPPLANPort}).String()
 	if got := cli.remoteAddr().String(); got != want {
