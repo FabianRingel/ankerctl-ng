@@ -473,6 +473,13 @@ func (c *Client) Run(ctx context.Context) error {
 			for i := 0; i < 256; i++ {
 				msg, addr, err := c.Recv(1 * time.Millisecond)
 				if err == nil {
+					// Printers never send LanSearch; one arriving here is our
+					// own broadcast, which the kernel loops back because this
+					// socket listens on the port it broadcasts to. Adopting its
+					// source would point every later packet at this host.
+					if _, isLanSearch := msg.(protocol.LanSearch); isLanSearch {
+						continue
+					}
 					c.setRemoteAddr(addr)
 					c.process(msg)
 					continue

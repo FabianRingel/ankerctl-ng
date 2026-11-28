@@ -304,6 +304,97 @@ func TestRunRotatesLANSearchTargetsWhileConnecting(t *testing.T) {
 	}
 }
 
+// TestRunIgnoresOwnLanSearchEcho reproduces a Linux host where the kernel
+// delivers the client's own LanSearch broadcast back to its socket on 32108.
+// The echo must neither become the remote address nor redirect later
+// LanSearch packets to the host itself, and a real PunchPkt afterwards must
+// still be answered at the printer's address.
+func TestRunIgnoresOwnLanSearchEcho(t *testing.T) {
+	oldInterval := lanSearchRetryInterval
+	lanSearchRetryInterval = 30 * time.Millisecond
+	defer func() { lanSearchRetryInterval = oldInterval }()
+
+	duid := protocol.Duid{Prefix: "EUPRAKM", Serial: 100001, Check: "ABCDE"}
+	broadcast := &net.UDPAddr{IP: net.IPv4bcast, Port: PPPPLANPort}
+	self := &net.UDPAddr{IP: net.IPv4(10, 50, 0, 98), Port: PPPPLANPort}
+	printer := &net.UDPAddr{IP: net.IPv4(10, 0, 11, 50), Port: 29740}
+
+	encode := func(p protocol.Packet) []byte {
+		raw, err := protocol.EncodePacket(p)
+		if err != nil {
+			t.Fatalf("encode %T: %v", p, err)
+		}
+		return raw
+	}
+	echo := encode(protocol.LanSearch{})
+	punch := encode(protocol.PunchPkt{DUID: duid})
+
+	tests := []struct {
+		name        string
+		reads       []queuedRead
+		wantRemote  string
+		wantReplyTo string // destination of Close/P2pRdy; "" = none expected
+	}{
+		{
+			name:       "echo only",
+			reads:      []queuedRead{{data: echo, addr: self}},
+			wantRemote: broadcast.String(),
+		},
+		{
+			name:        "echo then PunchPkt",
+			reads:       []queuedRead{{data: echo, addr: self}, {data: punch, addr: printer}},
+			wantRemote:  printer.String(),
+			wantReplyTo: printer.String(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &mockUDPConn{reads: tt.reads}
+			cli := NewClient(mock, duid, broadcast)
+			if err := cli.ConnectLANSearch(); err != nil {
+				t.Fatalf("ConnectLANSearch: %v", err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+			defer cancel()
+			if err := cli.Run(ctx); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			if got := cli.remoteAddr().String(); got != tt.wantRemote {
+				t.Errorf("remote addr = %s, want %s", got, tt.wantRemote)
+			}
+
+			mock.mu.Lock()
+			writes := append([]queuedRead(nil), mock.writes...)
+			mock.mu.Unlock()
+
+			replied := map[string]bool{}
+			for _, w := range writes {
+				decoded, err := protocol.DecodePacket(w.data)
+				if err != nil {
+					t.Fatalf("decode write: %v", err)
+				}
+				switch decoded.(type) {
+				case protocol.LanSearch:
+					if w.addr.IP.Equal(self.IP) {
+						t.Errorf("LanSearch sent to the host itself (%s)", w.addr)
+					}
+				case protocol.Close, protocol.P2pRdy:
+					replied[fmt.Sprintf("%T", decoded)] = w.addr.String() == tt.wantReplyTo
+				}
+			}
+			if tt.wantReplyTo != "" {
+				for _, kind := range []string{"protocol.Close", "protocol.P2pRdy"} {
+					if !replied[kind] {
+						t.Errorf("%s not sent to %s (writes: %d)", kind, tt.wantReplyTo, len(writes))
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestProcessPunchPktIgnoredWhenNotConnecting verifies that PunchPkt is
 // ignored (no outbound packets) when the client is not Connecting.
 func TestProcessPunchPktIgnoredWhenNotConnecting(t *testing.T) {
