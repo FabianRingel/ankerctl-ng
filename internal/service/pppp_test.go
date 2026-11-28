@@ -6,11 +6,14 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/django1982/ankerctl/internal/config"
+	"github.com/django1982/ankerctl/internal/model"
 	ppppclient "github.com/django1982/ankerctl/internal/pppp/client"
 	"github.com/django1982/ankerctl/internal/pppp/protocol"
 )
@@ -383,6 +386,46 @@ func TestHandshakeAddressesForKnownIPIncludesFallbacks(t *testing.T) {
 	}
 }
 
+func TestWithLocalBroadcasts(t *testing.T) {
+	lan := net.IPv4(10, 0, 11, 255)
+	vlan := net.IPv4(10, 50, 0, 255)
+	tests := []struct {
+		name    string
+		targets []net.IP
+		local   []net.IP
+		want    []string
+	}{
+		{
+			name:  "no known IP: every local subnet, then global broadcast",
+			local: []net.IP{lan, vlan},
+			want:  []string{"10.0.11.255", "10.50.0.255", "255.255.255.255"},
+		},
+		{
+			// The printer moved from .50 to .66 via DHCP: .50 stays first, but
+			// the LAN broadcast now reaches it at its new address.
+			name:    "stale known IP keeps first place, subnet broadcasts follow",
+			targets: []net.IP{net.IPv4(10, 0, 11, 50), lan, net.IPv4bcast},
+			local:   []net.IP{lan, vlan},
+			want:    []string{"10.0.11.50", "10.0.11.255", "10.50.0.255", "255.255.255.255"},
+		},
+		{
+			name: "no interfaces found: global broadcast only",
+			want: []string{"255.255.255.255"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, ip := range withLocalBroadcasts(tt.targets, tt.local) {
+				got = append(got, ip.String())
+			}
+			if strings.Join(got, ",") != strings.Join(tt.want, ",") {
+				t.Fatalf("targets = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestDirectedBroadcastForTargetNoMatch(t *testing.T) {
 	target := net.IPv4(192, 168, 69, 33)
 	_, ok := directedBroadcastForTargetWithInterfaces(target, []net.Interface{
@@ -425,6 +468,61 @@ func TestPPPPService_HandshakeTransitionToConnected(t *testing.T) {
 	err := svc.WorkerRun(ctx)
 	if err != nil && !IsServiceRestartSignal(err) {
 		t.Fatalf("WorkerRun err = %v, want nil or restart", err)
+	}
+}
+
+// TestPPPPService_PersistsPrinterIPAfterHandshake covers a printer that came
+// back with a new DHCP address: once the handshake succeeds, the address it
+// answered from replaces the stale one in the config. Invalid addresses never
+// overwrite a working one.
+func TestPPPPService_PersistsPrinterIPAfterHandshake(t *testing.T) {
+	const oldIP = "10.0.11.50"
+	tests := []struct {
+		name     string
+		remoteIP net.IP
+		want     string
+	}{
+		{"printer answered from a new address", net.IPv4(10, 0, 11, 66), "10.0.11.66"},
+		{"broadcast source is not persisted", net.IPv4bcast, oldIP},
+		{"no remote address is not persisted", nil, oldIP},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfgMgr, err := config.NewManager(t.TempDir())
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			if err := cfgMgr.Save(&model.Config{
+				Printers: []model.Printer{{SN: "SN-TEST", Model: "V8110", IPAddr: oldIP}},
+			}); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+
+			fake := newFakePPPPConn()
+			fake.remoteIP = tt.remoteIP
+			fake.runDelay = 30 * time.Second // keep the session alive
+			svc := newTestPPPPService(fake)
+			svc.cfgMgr = cfgMgr
+			svc.printerIndex = 0
+			if err := svc.WorkerStart(); err != nil {
+				t.Fatalf("WorkerStart: %v", err)
+			}
+			defer svc.WorkerStop()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			if err := svc.WorkerRun(ctx); err != nil && !IsServiceRestartSignal(err) {
+				t.Fatalf("WorkerRun: %v", err)
+			}
+
+			cfg, err := cfgMgr.Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.Printers[0].IPAddr; got != tt.want {
+				t.Fatalf("persisted ip_addr = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
