@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -301,6 +302,25 @@ func TestRunRotatesLANSearchTargetsWhileConnecting(t *testing.T) {
 		if got[i] != target.IP.String() {
 			t.Fatalf("target[%d] = %s, want %s (all targets %v)", i, got[i], target.IP, got)
 		}
+	}
+}
+
+// TestOpenBroadcastTargetsLANBroadcast guards the discovery client's default
+// destination: LanSearch must go to 255.255.255.255:32108, not to a fixed
+// unicast address (it used to be hard-coded to 192.168.69.33).
+func TestOpenBroadcastTargetsLANBroadcast(t *testing.T) {
+	cli, err := OpenBroadcast()
+	if err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			t.Skipf("discovery port %d busy on this host: %v", PPPPDiscoveryPort, err)
+		}
+		t.Fatalf("OpenBroadcast: %v", err)
+	}
+	defer cli.Close()
+
+	want := (&net.UDPAddr{IP: net.IPv4bcast, Port: PPPPLANPort}).String()
+	if got := cli.remoteAddr().String(); got != want {
+		t.Fatalf("discovery target = %s, want %s", got, want)
 	}
 }
 

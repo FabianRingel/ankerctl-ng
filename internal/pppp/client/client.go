@@ -242,7 +242,7 @@ func OpenBroadcast() (*Client, error) {
 		return nil, fmt.Errorf("pppp: set SO_BROADCAST: %w", setSockOptErr)
 	}
 
-	addr := &net.UDPAddr{IP: net.IPv4(192, 168, 69, 33), Port: PPPPLANPort}
+	addr := &net.UDPAddr{IP: net.IPv4bcast, Port: PPPPLANPort}
 	c := NewClient(conn, protocol.Duid{}, addr)
 	c.state = StateConnected
 	return c, nil
